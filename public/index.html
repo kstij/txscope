@@ -1,0 +1,886 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TxScope - AI Transaction Explainer</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://unpkg.com/marked@4.3.0/marked.min.js"></script>
+  <style>
+    /* Markdown Styles */
+    .markdown-content {
+      font-family: 'Inter', sans-serif;
+      color: #333;
+    }
+    .markdown-content h1, .markdown-content h2, .markdown-content h3 {
+      margin-top: 1.5em;
+      margin-bottom: 0.75em;
+      font-weight: 800;
+      color: #000;
+      letter-spacing: -0.02em;
+    }
+    .markdown-content p {
+      margin-bottom: 1.2em;
+      line-height: 1.7;
+    }
+    .markdown-content ul {
+      margin-bottom: 1.2em;
+      padding-left: 1.2em;
+    }
+    .markdown-content li {
+      margin-bottom: 0.5em;
+      line-height: 1.6;
+      position: relative;
+    }
+    .markdown-content strong {
+      font-weight: 700;
+      color: #000;
+    }
+    .markdown-content code {
+      background: #f1f5f9;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.9em;
+      color: #0f172a;
+      border: 1px solid #e2e8f0;
+    }
+    .markdown-content pre {
+      background: #fff;
+      padding: 16px;
+      border: 2px solid #000;
+      box-shadow: 4px 4px 0px #000;
+      margin-bottom: 1em;
+      overflow-x: auto;
+    }
+    .markdown-content pre code {
+      background: transparent;
+      padding: 0;
+      border: none;
+    }
+    .markdown-content blockquote {
+      border-left: 4px solid #000;
+      padding-left: 1em;
+      margin-left: 0;
+      margin-bottom: 1em;
+      font-style: italic;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: #FFDEE9;
+      background-image: linear-gradient(0deg, #FFDEE9 0%, #B5FFFC 100%);
+      min-height: 100vh;
+      color: #000;
+    }
+    .bg-pattern {
+      position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+      background-image: radial-gradient(#000 1px, transparent 1px);
+      background-size: 20px 20px;
+      opacity: 0.15;
+      pointer-events: none; z-index: 0;
+    }
+    @keyframes slideUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    .animate-in { animation: slideUp 0.3s ease-out forwards; }
+    #root { position: relative; z-index: 1; min-height: 100vh; }
+    
+    /* Neobrutalist Scrollbar */
+    ::-webkit-scrollbar { width: 12px; height: 12px; }
+    ::-webkit-scrollbar-track { background: #fff; border-left: 3px solid #000; }
+    ::-webkit-scrollbar-thumb { background: #000; border: 2px solid #fff; }
+    ::-webkit-scrollbar-thumb:hover { background: #333; }
+
+    /* Utility classes */
+    .neo-box {
+      background: #fff;
+      border: 3px solid #000;
+      box-shadow: 6px 6px 0px #000;
+    }
+    .neo-button {
+      border: 3px solid #000;
+      box-shadow: 4px 4px 0px #000;
+      transition: all 0.1s;
+    }
+    .neo-button:active {
+      transform: translate(2px, 2px);
+      box-shadow: 2px 2px 0px #000;
+    }
+    .neo-button:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+      box-shadow: none;
+      transform: translate(2px, 2px);
+    }
+  </style>
+</head>
+<body>
+  <div class="bg-pattern"></div>
+  <div id="root"></div>
+  
+  <script type="text/babel">
+    const { useState, useEffect } = React;
+    const API_BASE = window.location.origin;
+
+    const formatAddress = (addr) => addr ? `${addr.slice(0, 6)}...${addr.slice(-4)}` : 'N/A';
+    const formatEth = (wei) => {
+      if (!wei) return '0';
+      try {
+        const value = typeof wei === 'string' && wei.startsWith('0x') ? parseInt(wei, 16) / 1e18 : parseFloat(wei) / 1e18;
+        return value.toFixed(6);
+      } catch { return '0'; }
+    };
+    const formatGas = (gas) => gas ? (typeof gas === 'number' ? gas : parseInt(gas)).toLocaleString() : '0';
+    const formatTime = (ts) => ts ? new Date(ts * 1000).toLocaleString() : 'Unknown';
+    const copyToClipboard = (text) => { navigator.clipboard.writeText(text); };
+
+    function TxScopeApp() {
+      const [txHash, setTxHash] = useState('');
+      const [chain, setChain] = useState('ethereum');
+      const [analysisId, setAnalysisId] = useState(null);
+      const [status, setStatus] = useState(null);
+      const [loading, setLoading] = useState(false);
+      const [error, setError] = useState(null);
+      const [activeTab, setActiveTab] = useState('summary');
+
+      const startAnalysis = async () => {
+        if (!txHash.match(/^0x[a-fA-F0-9]{64}$/)) {
+          setError('Invalid transaction hash');
+          return;
+        }
+        setLoading(true); setError(null); setStatus(null); setAnalysisId(null);
+        try {
+          const response = await fetch(`${API_BASE}/api/analyze`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ transactionHash: txHash, chain }),
+          });
+          const data = await response.json();
+          if (response.ok) setAnalysisId(data.id);
+          else { setError(data.error); setLoading(false); }
+        } catch (err) { setError('Network error'); setLoading(false); }
+      };
+
+      useEffect(() => {
+        if (!analysisId) return;
+        const poll = async () => {
+          try {
+            const res = await fetch(`${API_BASE}/api/analysis/${analysisId}`);
+            const data = await res.json();
+            setStatus(data);
+            if (data.status === 'completed' || data.status === 'failed') { setLoading(false); return true; }
+          } catch (e) { console.error(e); }
+          return false;
+        };
+        poll();
+        const interval = setInterval(async () => { if (await poll()) clearInterval(interval); }, 1500);
+        return () => clearInterval(interval);
+      }, [analysisId]);
+
+      const chains = [
+        { id: 'ethereum', name: 'Ethereum', icon: '⟠' },
+        { id: 'polygon', name: 'Polygon', icon: '⬡' },
+        { id: 'arbitrum', name: 'Arbitrum', icon: '🔷' },
+        { id: 'base', name: 'Base', icon: '🔵' },
+      ];
+
+      return (
+        <div style={{ padding: '40px 20px', maxWidth: '1200px', margin: '0 auto' }}>
+          {/* Header */}
+          <header className="animate-in" style={{ textAlign: 'center', marginBottom: '60px' }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '15px', marginBottom: '20px', background: '#fff', border: '4px solid #000', padding: '15px 30px', boxShadow: '8px 8px 0px #000' }}>
+              <div style={{ fontSize: '40px' }}>🔍</div>
+              <h1 style={{ fontSize: '3.5rem', fontWeight: '900', color: '#000', letterSpacing: '-2px', textTransform: 'uppercase' }}>TxScope</h1>
+            </div>
+            <br/>
+            <p style={{ color: '#000', fontSize: '1.4rem', fontWeight: '600', marginTop: '20px', background: '#FF90E8', display: 'inline-block', padding: '5px 15px', border: '3px solid #000', boxShadow: '4px 4px 0px #000' }}>AI-Powered Transaction Execution Explainer</p>
+            <div style={{ marginTop: '25px', display: 'flex', gap: '15px', justifyContent: 'center', fontSize: '14px', fontWeight: '700' }}>
+              <span style={{ background: '#FFC900', padding: '5px 10px', border: '2px solid #000' }}>✨ Real-time Analysis</span>
+              <span style={{ background: '#00D2FF', padding: '5px 10px', border: '2px solid #000' }}>🔗 Multi-chain</span>
+              <span style={{ background: '#FF4D4D', padding: '5px 10px', border: '2px solid #000', color: '#fff' }}>🤖 AI Explanations</span>
+            </div>
+          </header>
+
+          {/* Search */}
+          <div className="animate-in neo-box" style={{ padding: '30px', marginBottom: '40px', background: '#fff' }}>
+            <div style={{ display: 'flex', gap: '15px', flexWrap: 'wrap' }}>
+              <input type="text" placeholder="Enter transaction hash (0x...)" value={txHash} onChange={(e) => setTxHash(e.target.value)} onKeyPress={(e) => e.key === 'Enter' && startAnalysis()}
+                style={{ flex: 1, minWidth: '300px', padding: '18px 20px', fontSize: '18px', fontFamily: "'JetBrains Mono', monospace", border: '3px solid #000', background: '#f8f8f8', color: '#000', outline: 'none', fontWeight: '600', boxShadow: 'inset 4px 4px 0px rgba(0,0,0,0.1)' }} />
+              <select value={chain} onChange={(e) => setChain(e.target.value)} style={{ padding: '18px 20px', fontSize: '18px', border: '3px solid #000', background: '#fff', color: '#000', cursor: 'pointer', fontWeight: '700', boxShadow: '4px 4px 0px #000' }}>
+                {chains.map(c => <option key={c.id} value={c.id}>{c.icon} {c.name}</option>)}
+              </select>
+              <button onClick={startAnalysis} disabled={loading || !txHash} className="neo-button"
+                style={{ padding: '18px 45px', fontSize: '18px', background: loading || !txHash ? '#ccc' : '#000', color: loading || !txHash ? '#000' : '#fff' }}>
+                {loading ? <><span style={{ display: 'inline-block', animation: 'spin 1s linear infinite' }}>⏳</span> Analyzing...</> : <>🔍 Analyze</>}
+              </button>
+            </div>
+            {error && <div style={{ marginTop: '20px', padding: '15px 20px', background: '#FF4D4D', color: '#fff', border: '3px solid #000', fontWeight: '700', boxShadow: '4px 4px 0px #000' }}>⚠️ {error}</div>}
+          </div>
+
+          {/* Progress */}
+          {status && !['completed', 'failed'].includes(status.status) && <ProgressCard status={status} />}
+          
+          {/* Error */}
+          {status?.status === 'failed' && (
+            <div className="animate-in neo-box" style={{ background: '#FECACA', padding: '30px', marginBottom: '30px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '15px' }}>
+                <span style={{ fontSize: '40px' }}>❌</span>
+                <div><h3 style={{ color: '#000', marginBottom: '5px', fontWeight: '900', textTransform: 'uppercase' }}>Analysis Failed</h3><p style={{ color: '#000', fontWeight: '600' }}>{status.error || status.message}</p></div>
+              </div>
+            </div>
+          )}
+
+          {/* Results */}
+          {status?.status === 'completed' && status.result && <ResultsView result={status.result} activeTab={activeTab} setActiveTab={setActiveTab} />}
+
+          {/* Footer */}
+          <footer style={{ textAlign: 'center', marginTop: '80px', padding: '30px', color: '#52525b' }}>
+            <p>Built with ❤️ using <a href="https://motia.dev" style={{ color: '#3b82f6', textDecoration: 'none' }}>Motia</a> for Backend Reloaded</p>
+          </footer>
+        </div>
+      );
+    }
+
+    function ProgressCard({ status }) {
+      const stages = [
+        { key: 'pending', label: 'Starting', icon: '🚀' },
+        { key: 'fetching_trace', label: 'Fetching', icon: '📡' },
+        { key: 'building_graph', label: 'Building', icon: '🌲' },
+        { key: 'analyzing_state', label: 'Analyzing', icon: '🔬' },
+        { key: 'generating_explanation', label: 'AI', icon: '🤖' },
+      ];
+      const currentIndex = stages.findIndex(s => s.key === status.status);
+      
+      return (
+        <div className="animate-in neo-box" style={{ padding: '30px', marginBottom: '30px', background: '#fff' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <div style={{ width: '16px', height: '16px', background: '#000', animation: 'pulse 1.5s ease-in-out infinite' }} />
+              <span style={{ fontWeight: '800', fontSize: '20px', textTransform: 'uppercase' }}>{status.message}</span>
+            </div>
+            <span style={{ fontWeight: '900', fontSize: '28px', color: '#000' }}>{status.progress}%</span>
+          </div>
+          <div style={{ background: '#fff', border: '3px solid #000', height: '24px', marginBottom: '25px', position: 'relative' }}>
+            <div style={{ width: `${status.progress}%`, height: '100%', background: '#00D2FF', borderRight: '3px solid #000', transition: 'width 0.5s ease' }} />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            {stages.map((stage, i) => (
+              <div key={stage.key} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', opacity: i <= currentIndex ? 1 : 0.3 }}>
+                <div style={{ fontSize: '24px', marginBottom: '8px', background: i === currentIndex ? '#FFC900' : 'transparent', border: i === currentIndex ? '2px solid #000' : 'none', padding: '5px' }}>{stage.icon}</div>
+                <span style={{ fontSize: '12px', color: '#000', fontWeight: '700', textTransform: 'uppercase' }}>{stage.label}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    function ResultsView({ result, activeTab, setActiveTab }) {
+      const tabs = [
+        { id: 'summary', label: 'Summary', icon: '📋' },
+        { id: 'callgraph', label: 'Call Graph', icon: '🌲' },
+        { id: 'topology', label: 'Topology', icon: '🕸️' },
+        { id: 'state', label: 'State', icon: '📊' },
+        { id: 'gas', label: 'Gas', icon: '⛽' },
+        { id: 'replay', label: 'Replay', icon: '▶️' },
+      ];
+
+      const isSuccess = result.transaction.status === 'success';
+
+      return (
+        <div className="animate-in neo-box" style={{ background: '#fff', overflow: 'hidden' }}>
+          {/* Header */}
+          <div style={{ padding: '25px 30px', background: isSuccess ? '#A7F3D0' : '#FECACA', borderBottom: '3px solid #000' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '20px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '15px' }}>
+                <div style={{ width: '56px', height: '56px', background: '#fff', border: '3px solid #000', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '28px', boxShadow: '4px 4px 0px #000' }}>{isSuccess ? '✅' : '❌'}</div>
+                <div>
+                  <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '14px', color: '#000', marginBottom: '4px', cursor: 'pointer', fontWeight: '600' }} onClick={() => copyToClipboard(result.transaction.hash)} title="Click to copy">{result.transaction.hash} 📋</div>
+                  <div style={{ fontWeight: '900', fontSize: '24px', color: '#000', textTransform: 'uppercase' }}>{isSuccess ? 'Transaction Successful' : 'Transaction Failed'}</div>
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '40px' }}>
+                <div style={{ textAlign: 'center' }}><div style={{ color: '#000', fontSize: '12px', fontWeight: '700', textTransform: 'uppercase' }}>🧱 Block</div><div style={{ fontWeight: '700', fontFamily: "'JetBrains Mono', monospace", fontSize: '18px' }}>{result.transaction.blockNumber?.toLocaleString()}</div></div>
+                <div style={{ textAlign: 'center' }}><div style={{ color: '#000', fontSize: '12px', fontWeight: '700', textTransform: 'uppercase' }}>💎 Value</div><div style={{ fontWeight: '700', fontSize: '18px' }}>{formatEth(result.transaction.value)} ETH</div></div>
+                <div style={{ textAlign: 'center' }}><div style={{ color: '#000', fontSize: '12px', fontWeight: '700', textTransform: 'uppercase' }}>⛽ Gas</div><div style={{ fontWeight: '700', fontFamily: "'JetBrains Mono', monospace", fontSize: '18px' }}>{formatGas(result.transaction.gasUsed)}</div></div>
+              </div>
+            </div>
+          </div>
+
+          {/* Intent */}
+          <div style={{ padding: '25px 30px', background: '#fff', borderBottom: '3px solid #000' }}>
+            <div style={{ fontSize: '14px', color: '#000', marginBottom: '8px', fontWeight: '800', textTransform: 'uppercase', letterSpacing: '0.5px', background: '#FFC900', display: 'inline-block', padding: '2px 8px', border: '2px solid #000' }}>🎯 Transaction Intent</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '15px', flexWrap: 'wrap', marginTop: '10px' }}>
+              {result.intent.protocol && <span style={{ background: '#00D2FF', padding: '6px 14px', border: '2px solid #000', fontSize: '14px', fontWeight: '700', boxShadow: '3px 3px 0px #000' }}>{result.intent.protocol}</span>}
+              <span style={{ fontSize: '26px', fontWeight: '800' }}>{result.intent.action}</span>
+            </div>
+            <div style={{ marginTop: '15px', color: '#000', fontSize: '18px', fontWeight: '500', lineHeight: '1.5' }}>{result.intent.summary}</div>
+          </div>
+
+          {/* Tabs */}
+          <div style={{ display: 'flex', borderBottom: '3px solid #000', overflowX: 'auto', background: '#f0f0f0' }}>
+            {tabs.map(tab => (
+              <button key={tab.id} onClick={() => setActiveTab(tab.id)}
+                style={{ padding: '18px 28px', background: activeTab === tab.id ? '#fff' : 'transparent', border: 'none', borderRight: '3px solid #000', borderBottom: activeTab === tab.id ? 'none' : '3px solid #000', color: '#000', cursor: 'pointer', whiteSpace: 'nowrap', fontSize: '16px', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: activeTab === tab.id ? '-3px' : '0', position: 'relative', zIndex: activeTab === tab.id ? 1 : 0 }}>
+                <span style={{ fontSize: '18px' }}>{tab.icon}</span>{tab.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Content */}
+          <div style={{ padding: '30px', background: '#fff' }}>
+            {activeTab === 'summary' && <SummaryTab result={result} />}
+            {activeTab === 'callgraph' && <CallGraphTab callGraph={result.callGraph} />}
+            {activeTab === 'topology' && <TopologyTab callGraph={result.callGraph} />}
+            {activeTab === 'state' && <StateTab stateChanges={result.stateChanges} />}
+            {activeTab === 'gas' && <GasTab gasAnalysis={result.gasAnalysis} />}
+            {activeTab === 'replay' && <ReplayTab steps={result.explanation.stepByStep} transaction={result.transaction} callGraph={result.callGraph} stateChanges={result.stateChanges} />}
+          </div>
+        </div>
+      );
+    }
+
+    function SummaryTab({ result }) {
+      const renderMarkdown = (text) => {
+        if (!text) return { __html: '' };
+        
+        // Remove emojis
+        let cleaned = text
+          .replace(/[\u{1F300}-\u{1F9FF}]/gu, '')
+          .replace(/[\u{2700}-\u{27BF}]/gu, '')
+          .replace(/[\u{1F600}-\u{1F64F}]/gu, '')
+          .replace(/[\u{1F680}-\u{1F6FF}]/gu, '')
+          .replace(/[\u{2600}-\u{26FF}]/gu, '');
+
+        // Ensure marked is available
+        if (typeof marked === 'undefined') {
+          return { __html: cleaned.replace(/\n/g, '<br/>') };
+        }
+
+        return { __html: marked.parse(cleaned) };
+      };
+
+      return (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(350px, 1fr))', gap: '25px' }}>
+          <div className="neo-box" style={{ background: '#E0F2FE', padding: '25px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '20px' }}>
+              <h3 style={{ color: '#000', fontWeight: '800', fontSize: '20px', textTransform: 'uppercase' }}>For Beginners</h3>
+            </div>
+            <div className="markdown-content" style={{ lineHeight: '1.6', color: '#000', fontSize: '16px', fontWeight: '500' }} dangerouslySetInnerHTML={renderMarkdown(result.explanation.forBeginners)} />
+          </div>
+          <div className="neo-box" style={{ background: '#F3E8FF', padding: '25px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '20px' }}>
+              <span style={{ fontSize: '28px' }}>🔧</span><h3 style={{ color: '#000', fontWeight: '800', fontSize: '20px', textTransform: 'uppercase' }}>Technical Details</h3>
+            </div>
+            <div className="markdown-content" style={{ lineHeight: '1.6', fontFamily: "'JetBrains Mono', monospace", fontSize: '14px', color: '#000' }} dangerouslySetInnerHTML={renderMarkdown(result.explanation.technicalDetails)} />
+          </div>
+          <div className="neo-box" style={{ gridColumn: '1 / -1', background: '#fff', padding: '25px' }}>
+            <h3 style={{ marginBottom: '20px', fontWeight: '800', fontSize: '20px', textTransform: 'uppercase' }}>📍 Addresses</h3>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '20px' }}>
+              <div style={{ background: '#f8f8f8', border: '2px solid #000', padding: '15px', boxShadow: '3px 3px 0px #000' }}>
+                <div style={{ fontSize: '12px', color: '#000', marginBottom: '8px', fontWeight: '700' }}>FROM</div>
+                <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '14px', cursor: 'pointer', fontWeight: '600' }} onClick={() => copyToClipboard(result.transaction.from)}>{result.transaction.from} 📋</div>
+              </div>
+              <div style={{ background: '#f8f8f8', border: '2px solid #000', padding: '15px', boxShadow: '3px 3px 0px #000' }}>
+                <div style={{ fontSize: '12px', color: '#000', marginBottom: '8px', fontWeight: '700' }}>TO</div>
+                <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '14px', cursor: 'pointer', fontWeight: '600' }} onClick={() => copyToClipboard(result.transaction.to || '')}>{result.transaction.to || 'Contract Creation'} 📋</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function CallGraphTab({ callGraph }) {
+      const getTypeColor = (type) => {
+        const colors = { CALL: '#3b82f6', DELEGATECALL: '#8b5cf6', STATICCALL: '#06b6d4', CREATE: '#22c55e', CREATE2: '#10b981', SELFDESTRUCT: '#ef4444' };
+        return colors[type] || '#6b7280';
+      };
+
+      const countCalls = (node) => {
+        let count = 1;
+        if (node.calls) node.calls.forEach(c => count += countCalls(c));
+        return count;
+      };
+
+      const totalCalls = countCalls(callGraph);
+      const maxDepth = (node, d = 0) => node.calls ? Math.max(d, ...node.calls.map(c => maxDepth(c, d + 1))) : d;
+      const depth = maxDepth(callGraph);
+
+      const renderNode = (call, isLast = true, parentLine = false) => {
+        const color = getTypeColor(call.type);
+        const hasChildren = call.calls && call.calls.length > 0;
+        
+        return (
+          <div key={call.id} style={{ position: 'relative' }}>
+            {/* Connector lines */}
+            {call.depth > 0 && (
+              <div style={{ position: 'absolute', left: '-25px', top: '0', bottom: isLast ? '50%' : 0, width: '3px', background: '#000' }} />
+            )}
+            {call.depth > 0 && (
+              <div style={{ position: 'absolute', left: '-25px', top: '24px', width: '25px', height: '3px', background: '#000' }} />
+            )}
+
+            {/* Node card */}
+            <div className="neo-box" style={{ background: call.error ? '#FECACA' : '#fff', padding: '20px', marginBottom: '16px', position: 'relative', overflow: 'hidden' }}>
+              
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '15px', flexWrap: 'wrap', position: 'relative' }}>
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
+                    <span style={{ background: color, color: '#fff', padding: '5px 12px', border: '2px solid #000', fontSize: '12px', fontWeight: '800', textTransform: 'uppercase', boxShadow: '3px 3px 0px #000' }}>{call.type}</span>
+                    {call.error && <span style={{ background: '#EF4444', color: '#fff', padding: '4px 10px', border: '2px solid #000', fontSize: '12px', fontWeight: '800', boxShadow: '3px 3px 0px #000' }}>⚠️ REVERTED</span>}
+                  </div>
+                  <div style={{ fontWeight: '800', fontSize: '20px', marginBottom: '6px', color: '#000' }}>{call.functionName || 'External Call'}</div>
+                  <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '13px', color: '#000' }}>
+                    <span style={{ color: '#555', fontWeight: '600' }}>from:</span> {formatAddress(call.from)} <span style={{ color: '#000', fontWeight: '900' }}>→</span> <span style={{ color: '#555', fontWeight: '600' }}>to:</span> {formatAddress(call.to)}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: '#f0f0f0', padding: '8px 14px', border: '2px solid #000', boxShadow: '3px 3px 0px #000' }}>
+                    <span style={{ fontSize: '14px' }}>⛽</span>
+                    <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '14px', fontWeight: '700', color: '#000' }}>{formatGas(call.gasUsed)}</span>
+                  </div>
+                  {call.value && call.value !== '0x0' && parseInt(call.value, 16) > 0 && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: '#A7F3D0', padding: '8px 14px', border: '2px solid #000', boxShadow: '3px 3px 0px #000' }}>
+                      <span style={{ fontSize: '14px' }}>💎</span>
+                      <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '14px', fontWeight: '700', color: '#000' }}>{formatEth(call.value)} ETH</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Input/Output preview */}
+              {call.input && call.input !== '0x' && call.input.length > 10 && (
+                <div style={{ marginTop: '15px', padding: '12px', background: '#f8f8f8', border: '2px solid #000' }}>
+                  <div style={{ fontSize: '12px', color: '#000', marginBottom: '6px', textTransform: 'uppercase', fontWeight: '700' }}>Input Data</div>
+                  <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '12px', color: '#555', wordBreak: 'break-all' }}>{call.input.slice(0, 66)}...</div>
+                </div>
+              )}
+
+              {call.error && (
+                <div style={{ marginTop: '15px', padding: '12px 16px', background: '#FEE2E2', border: '2px solid #000' }}>
+                  <div style={{ fontSize: '12px', color: '#EF4444', marginBottom: '4px', textTransform: 'uppercase', fontWeight: '800' }}>Error</div>
+                  <div style={{ color: '#EF4444', fontSize: '14px', fontWeight: '600' }}>{call.revertReason || call.error}</div>
+                </div>
+              )}
+            </div>
+
+            {/* Children */}
+            {hasChildren && (
+              <div style={{ marginLeft: '35px', position: 'relative' }}>
+                {call.calls.map((child, i) => renderNode(child, i === call.calls.length - 1, true))}
+              </div>
+            )}
+          </div>
+        );
+      };
+
+      return (
+        <div>
+          {/* Stats bar */}
+          <div style={{ display: 'flex', gap: '20px', marginBottom: '25px', flexWrap: 'wrap' }}>
+            <div className="neo-box" style={{ background: '#E0F2FE', padding: '15px 25px' }}>
+              <div style={{ fontSize: '12px', color: '#000', marginBottom: '4px', fontWeight: '700', textTransform: 'uppercase' }}>Total Calls</div>
+              <div style={{ fontSize: '24px', fontWeight: '900', color: '#000' }}>{totalCalls}</div>
+            </div>
+            <div className="neo-box" style={{ background: '#F3E8FF', padding: '15px 25px' }}>
+              <div style={{ fontSize: '12px', color: '#000', marginBottom: '4px', fontWeight: '700', textTransform: 'uppercase' }}>Max Depth</div>
+              <div style={{ fontSize: '24px', fontWeight: '900', color: '#000' }}>{depth}</div>
+            </div>
+            <div className="neo-box" style={{ background: '#CFFAFE', padding: '15px 25px', flex: '1', minWidth: '200px' }}>
+              <div style={{ fontSize: '12px', color: '#000', marginBottom: '4px', fontWeight: '700', textTransform: 'uppercase' }}>Legend</div>
+              <div style={{ display: 'flex', gap: '15px', flexWrap: 'wrap' }}>
+                {['CALL', 'STATICCALL', 'DELEGATECALL', 'CREATE'].map(t => (
+                  <span key={t} style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: '600' }}>
+                    <span style={{ width: '12px', height: '12px', background: getTypeColor(t), border: '1px solid #000' }} />{t}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Visual tree message for simple txs */}
+          {totalCalls === 1 && (
+            <div className="neo-box" style={{ textAlign: 'center', padding: '20px', marginBottom: '20px', background: '#F3E8FF' }}>
+              <span style={{ fontSize: '18px', marginRight: '10px' }}>ℹ️</span>
+              <span style={{ color: '#000', fontWeight: '600' }}>Simple transaction with no internal calls. Complex DeFi interactions will show a full call tree here.</span>
+            </div>
+          )}
+
+          {/* Call tree */}
+          <div style={{ padding: '10px 0' }}>
+            {renderNode(callGraph)}
+          </div>
+        </div>
+      );
+    }
+
+    function StateTab({ stateChanges }) {
+      const getStyle = (type) => {
+        const s = { 'ETH_TRANSFER': { icon: '💰', color: '#22c55e' }, 'TOKEN_TRANSFER': { icon: '🪙', color: '#f59e0b' }, 'TOKEN_APPROVAL': { icon: '✅', color: '#3b82f6' }, 'CONTRACT_CREATION': { icon: '📜', color: '#8b5cf6' }, 'NFT_TRANSFER': { icon: '🖼️', color: '#ec4899' } };
+        return s[type] || { icon: '📝', color: '#6b7280' };
+      };
+
+      if (!stateChanges?.length) return <div className="neo-box" style={{ textAlign: 'center', padding: '60px', color: '#000', background: '#f0f0f0' }}><div style={{ fontSize: '48px', marginBottom: '15px' }}>📭</div><div style={{ fontSize: '18px', fontWeight: '700' }}>No state changes detected</div></div>;
+
+      return (
+        <div>
+          <div style={{ marginBottom: '20px', color: '#000', fontSize: '14px', fontWeight: '700', textTransform: 'uppercase' }}>{stateChanges.length} state change{stateChanges.length > 1 ? 's' : ''} detected</div>
+          {stateChanges.map((change, i) => {
+            const s = getStyle(change.type);
+            return (
+              <div key={i} className="neo-box" style={{ background: '#fff', padding: '20px', display: 'flex', alignItems: 'center', gap: '20px', marginBottom: '12px' }}>
+                <div style={{ width: '50px', height: '50px', background: s.color, border: '2px solid #000', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '24px', boxShadow: '3px 3px 0px #000' }}>{s.icon}</div>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontWeight: '800', marginBottom: '6px', color: '#000', fontSize: '14px', textTransform: 'uppercase' }}>{change.type.replace(/_/g, ' ')}</div>
+                  <div style={{ color: '#000', fontSize: '16px', fontWeight: '500' }}>{change.description}</div>
+                </div>
+                {change.amount && <div style={{ textAlign: 'right' }}><div style={{ fontWeight: '800', color: '#000', fontSize: '18px' }}>{change.amount}</div><div style={{ fontSize: '12px', color: '#555', fontWeight: '700' }}>{change.tokenSymbol || 'ETH'}</div></div>}
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+
+    function GasTab({ gasAnalysis }) {
+      const effColor = gasAnalysis.gasEfficiency >= 80 ? '#22c55e' : gasAnalysis.gasEfficiency >= 50 ? '#f59e0b' : '#ef4444';
+      return (
+        <div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '20px', marginBottom: '35px' }}>
+            <div className="neo-box" style={{ background: '#E0F2FE', padding: '22px', textAlign: 'center' }}><div style={{ fontSize: '28px', marginBottom: '10px' }}>🔥</div><div style={{ fontSize: '26px', fontWeight: '900', color: '#000' }}>{gasAnalysis.totalGasUsed.toLocaleString()}</div><div style={{ color: '#000', fontSize: '13px', fontWeight: '700', textTransform: 'uppercase' }}>Gas Used</div></div>
+            <div className="neo-box" style={{ background: '#F3E8FF', padding: '22px', textAlign: 'center' }}><div style={{ fontSize: '28px', marginBottom: '10px' }}>📊</div><div style={{ fontSize: '26px', fontWeight: '900', color: '#000' }}>{gasAnalysis.totalGasLimit.toLocaleString()}</div><div style={{ color: '#000', fontSize: '13px', fontWeight: '700', textTransform: 'uppercase' }}>Gas Limit</div></div>
+            <div className="neo-box" style={{ background: effColor, padding: '22px', textAlign: 'center' }}><div style={{ fontSize: '28px', marginBottom: '10px' }}>⚡</div><div style={{ fontSize: '26px', fontWeight: '900', color: '#000' }}>{gasAnalysis.gasEfficiency}%</div><div style={{ color: '#000', fontSize: '13px', fontWeight: '700', textTransform: 'uppercase' }}>Efficiency</div></div>
+          </div>
+          <div className="neo-box" style={{ background: '#fff', padding: '25px', marginBottom: '25px' }}>
+            <h4 style={{ marginBottom: '20px', fontWeight: '800', fontSize: '18px', textTransform: 'uppercase' }}>📊 Gas Breakdown</h4>
+            {gasAnalysis.breakdown?.map((item, i) => (
+              <div key={i} style={{ marginBottom: '18px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px', fontSize: '14px' }}><span style={{ fontWeight: '700' }}>{item.functionName}</span><span style={{ color: '#555', fontWeight: '600' }}>{item.gasPercentage?.toFixed(1)}% ({item.gasUsed?.toLocaleString()} gas)</span></div>
+                <div style={{ background: '#f0f0f0', border: '2px solid #000', height: '16px', overflow: 'hidden' }}><div style={{ width: `${item.gasPercentage}%`, height: '100%', background: item.isExpensive ? '#EF4444' : '#3B82F6', borderRight: '2px solid #000' }} /></div>
+              </div>
+            ))}
+          </div>
+          {gasAnalysis.recommendations?.length > 0 && (
+            <div><h4 style={{ marginBottom: '15px', fontWeight: '800', fontSize: '18px', textTransform: 'uppercase' }}>💡 Recommendations</h4>
+              {gasAnalysis.recommendations.map((rec, i) => <div key={i} className="neo-box" style={{ background: '#CFFAFE', padding: '15px 18px', marginBottom: '10px', fontSize: '14px', color: '#000', fontWeight: '600' }}>{rec}</div>)}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    function ReplayTab({ steps, transaction, callGraph, stateChanges }) {
+      const [current, setCurrent] = useState(0);
+      const [playing, setPlaying] = useState(false);
+
+      // Generate enhanced timeline from all available data
+      const generateTimeline = () => {
+        const timeline = [];
+        let stepNum = 1;
+
+        // Phase 1: Transaction Initiation
+        timeline.push({
+          stepNumber: stepNum++,
+          phase: 'initiation',
+          title: 'Transaction Submitted',
+          description: `User initiated transaction from ${formatAddress(transaction?.from)}`,
+          type: 'system',
+          icon: '📤',
+          color: '#3b82f6',
+          success: true,
+          gasUsed: 0,
+          details: { from: transaction?.from, nonce: transaction?.nonce }
+        });
+
+        // Phase 2: Entry point
+        if (callGraph) {
+          timeline.push({
+            stepNumber: stepNum++,
+            phase: 'entry',
+            title: callGraph.functionName || 'Contract Entry',
+            description: `Called ${callGraph.functionName || 'external function'} on ${formatAddress(callGraph.to)}`,
+            type: 'call',
+            icon: '🎯',
+            color: '#8b5cf6',
+            success: !callGraph.error,
+            gasUsed: parseInt(callGraph.gasUsed, 16) || 0,
+            details: { to: callGraph.to, value: callGraph.value }
+          });
+        }
+
+        // Add provided steps
+        if (steps?.length) {
+          steps.forEach(step => {
+            timeline.push({
+              ...step,
+              stepNumber: stepNum++,
+              phase: step.type === 'state_change' ? 'state' : 'execution',
+              icon: step.type === 'state_change' ? '📝' : step.success ? '✅' : '❌',
+              color: step.type === 'state_change' ? '#f59e0b' : step.success ? '#22c55e' : '#ef4444'
+            });
+          });
+        }
+
+        // Add state changes if available
+        if (stateChanges?.length) {
+          stateChanges.forEach(change => {
+            const exists = timeline.some(t => t.details?.change?.type === change.type && t.details?.change?.description === change.description);
+            if (!exists) {
+              const icons = { ETH_TRANSFER: '💰', TOKEN_TRANSFER: '🪙', TOKEN_APPROVAL: '✅', NFT_TRANSFER: '🖼️', CONTRACT_CREATION: '📜' };
+              const colors = { ETH_TRANSFER: '#22c55e', TOKEN_TRANSFER: '#f59e0b', TOKEN_APPROVAL: '#3b82f6', NFT_TRANSFER: '#ec4899', CONTRACT_CREATION: '#8b5cf6' };
+              timeline.push({
+                stepNumber: stepNum++,
+                phase: 'state',
+                title: change.type.replace(/_/g, ' '),
+                description: change.description,
+                type: 'state_change',
+                icon: icons[change.type] || '📝',
+                color: colors[change.type] || '#6b7280',
+                success: true,
+                gasUsed: 0,
+                details: { change }
+              });
+            }
+          });
+        }
+
+        // Phase Final: Completion
+        const isSuccess = transaction?.status === 'success';
+        timeline.push({
+          stepNumber: stepNum++,
+          phase: 'completion',
+          title: isSuccess ? 'Transaction Confirmed' : 'Transaction Failed',
+          description: isSuccess 
+            ? `Transaction mined in block ${transaction?.blockNumber?.toLocaleString()}` 
+            : 'Transaction reverted during execution',
+          type: 'system',
+          icon: isSuccess ? '🎉' : '💥',
+          color: isSuccess ? '#22c55e' : '#ef4444',
+          success: isSuccess,
+          gasUsed: parseInt(transaction?.gasUsed, 16) || transaction?.gasUsed || 0,
+          details: { blockNumber: transaction?.blockNumber }
+        });
+
+        return timeline;
+      };
+
+      const timeline = generateTimeline();
+
+      useEffect(() => {
+        if (!playing || current >= timeline.length - 1) { setPlaying(false); return; }
+        const timer = setTimeout(() => setCurrent(c => c + 1), 1200);
+        return () => clearTimeout(timer);
+      }, [playing, current, timeline.length]);
+
+      const getPhaseLabel = (phase) => {
+        const labels = { initiation: 'INIT', entry: 'ENTRY', execution: 'EXEC', state: 'STATE', completion: 'DONE' };
+        return labels[phase] || phase?.toUpperCase();
+      };
+
+      return (
+        <div>
+          {/* Controls */}
+          <div style={{ display: 'flex', gap: '12px', marginBottom: '25px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <button onClick={() => setCurrent(0)} className="neo-button" style={{ padding: '12px 20px', background: '#fff', color: '#000' }}>⏮️ Start</button>
+            <button onClick={() => setCurrent(Math.max(0, current - 1))} disabled={current === 0} className="neo-button" style={{ padding: '12px 24px', background: current === 0 ? '#ccc' : '#fff', color: '#000' }}>⬅️ Prev</button>
+            <button onClick={() => setPlaying(!playing)} className="neo-button" style={{ padding: '12px 30px', background: playing ? '#FECACA' : '#A7F3D0', color: '#000' }}>{playing ? '⏸️ Pause' : '▶️ Play'}</button>
+            <button onClick={() => setCurrent(Math.min(timeline.length - 1, current + 1))} disabled={current >= timeline.length - 1} className="neo-button" style={{ padding: '12px 24px', background: current >= timeline.length - 1 ? '#ccc' : '#fff', color: '#000' }}>Next ➡️</button>
+            <button onClick={() => setCurrent(timeline.length - 1)} className="neo-button" style={{ padding: '12px 20px', background: '#fff', color: '#000' }}>End ⏭️</button>
+            <div style={{ marginLeft: 'auto', padding: '10px 20px', background: '#fff', border: '2px solid #000', fontWeight: '800', color: '#000', boxShadow: '3px 3px 0px #000' }}>Step {current + 1} / {timeline.length}</div>
+          </div>
+
+          {/* Visual Timeline */}
+          <div style={{ position: 'relative', marginBottom: '30px', padding: '20px 0' }}>
+            {/* Progress bar background */}
+            <div style={{ position: 'absolute', top: '38px', left: '24px', right: '24px', height: '6px', background: '#000' }} />
+            {/* Progress bar filled */}
+            <div style={{ position: 'absolute', top: '38px', left: '24px', width: `calc(${(current / (timeline.length - 1)) * 100}% - 24px)`, height: '6px', background: '#FFC900', transition: 'width 0.3s ease' }} />
+            
+            {/* Timeline dots */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', position: 'relative' }}>
+              {timeline.map((step, i) => (
+                <div key={i} onClick={() => setCurrent(i)} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', cursor: 'pointer', flex: 1, maxWidth: '80px' }}>
+                  <div style={{ width: '48px', height: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: i === current ? step.color : i < current ? '#fff' : '#fff', border: '3px solid #000', fontSize: '20px', transition: 'all 0.3s ease', boxShadow: i === current ? '4px 4px 0px #000' : 'none', transform: i === current ? 'scale(1.15)' : 'scale(1)', zIndex: 1 }}>{step.icon}</div>
+                  <div style={{ marginTop: '10px', fontSize: '10px', fontWeight: '800', color: i === current ? '#000' : '#555', textTransform: 'uppercase', letterSpacing: '0.5px' }}>{getPhaseLabel(step.phase)}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Current step detail */}
+          {timeline[current] && (
+            <div className="neo-box" style={{ background: '#fff', padding: '35px', position: 'relative', overflow: 'hidden' }}>
+              
+              <div style={{ position: 'relative' }}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '25px', marginBottom: '25px' }}>
+                  <div style={{ width: '70px', height: '70px', background: timeline[current].color, border: '3px solid #000', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '36px', boxShadow: '5px 5px 0px #000' }}>{timeline[current].icon}</div>
+                  <div style={{ flex: 1 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '10px', flexWrap: 'wrap' }}>
+                      <span style={{ background: '#000', color: '#fff', padding: '5px 14px', fontSize: '12px', fontWeight: '800', textTransform: 'uppercase', letterSpacing: '0.5px' }}>{getPhaseLabel(timeline[current].phase)}</span>
+                      <span style={{ background: timeline[current].success ? '#A7F3D0' : '#FECACA', color: '#000', padding: '5px 12px', border: '2px solid #000', fontSize: '12px', fontWeight: '700' }}>{timeline[current].success ? '✓ Success' : '✗ Failed'}</span>
+                    </div>
+                    <h3 style={{ fontSize: '26px', fontWeight: '900', color: '#000', marginBottom: '10px', textTransform: 'uppercase' }}>{timeline[current].title}</h3>
+                    <p style={{ color: '#000', fontSize: '18px', lineHeight: '1.6', fontWeight: '500' }}>{timeline[current].description}</p>
+                  </div>
+                </div>
+
+                {/* Details */}
+                <div style={{ display: 'flex', gap: '15px', flexWrap: 'wrap' }}>
+                  {timeline[current].gasUsed > 0 && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '12px 20px', background: '#E0F2FE', border: '2px solid #000', boxShadow: '3px 3px 0px #000' }}>
+                      <span style={{ fontSize: '18px' }}>⛽</span>
+                      <span style={{ color: '#000', fontSize: '13px', fontWeight: '700', textTransform: 'uppercase' }}>Gas Used:</span>
+                      <span style={{ fontWeight: '800', color: '#000', fontFamily: "'JetBrains Mono', monospace" }}>{timeline[current].gasUsed.toLocaleString()}</span>
+                    </div>
+                  )}
+                  {timeline[current].details?.to && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '12px 20px', background: '#F3E8FF', border: '2px solid #000', boxShadow: '3px 3px 0px #000' }}>
+                      <span style={{ fontSize: '18px' }}>📍</span>
+                      <span style={{ color: '#000', fontSize: '13px', fontWeight: '700', textTransform: 'uppercase' }}>Contract:</span>
+                      <span style={{ fontWeight: '700', color: '#000', fontFamily: "'JetBrains Mono', monospace" }}>{formatAddress(timeline[current].details.to)}</span>
+                    </div>
+                  )}
+                  {timeline[current].details?.blockNumber && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '12px 20px', background: '#CFFAFE', border: '2px solid #000', boxShadow: '3px 3px 0px #000' }}>
+                      <span style={{ fontSize: '18px' }}>🧱</span>
+                      <span style={{ color: '#000', fontSize: '13px', fontWeight: '700', textTransform: 'uppercase' }}>Block:</span>
+                      <span style={{ fontWeight: '800', color: '#000', fontFamily: "'JetBrains Mono', monospace" }}>{timeline[current].details.blockNumber.toLocaleString()}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    function TopologyTab({ callGraph }) {
+      // Extract Nodes and Links
+      const nodes = new Map();
+      const links = [];
+
+      const processNode = (node) => {
+        if (!node) return;
+        
+        // Add nodes
+        if (!nodes.has(node.from)) nodes.set(node.from, { id: node.from, type: 'EOA' });
+        if (!nodes.has(node.to)) nodes.set(node.to, { id: node.to, type: 'CONTRACT' });
+
+        // Add link
+        links.push({ 
+            source: node.from, 
+            target: node.to, 
+            type: node.type,
+            functionName: node.functionName,
+            gasUsed: node.gasUsed
+        });
+
+        // Recurse
+        if (node.calls) {
+          node.calls.forEach(child => processNode(child));
+        }
+      };
+      
+      if (callGraph) {
+          processNode(callGraph);
+          // Mark root sender
+          if (nodes.has(callGraph.from)) nodes.get(callGraph.from).label = 'Sender';
+      }
+
+      const nodeList = Array.from(nodes.values());
+      
+      // Calculate Layout (Circular)
+      const width = 800;
+      const height = 600;
+      const centerX = width / 2;
+      const centerY = height / 2;
+      const radius = Math.min(width, height) / 2 - 100;
+
+      const positionedNodes = nodeList.map((node, i) => {
+        const angle = (i / nodeList.length) * 2 * Math.PI - Math.PI / 2; // Start from top
+        return {
+          ...node,
+          x: centerX + radius * Math.cos(angle),
+          y: centerY + radius * Math.sin(angle)
+        };
+      });
+
+      const getCoords = (id) => positionedNodes.find(n => n.id === id);
+
+      return (
+        <div className="neo-box" style={{ background: '#fff', padding: '20px', overflow: 'auto' }}>
+            <h3 style={{ marginBottom: '20px', fontWeight: '800', fontSize: '20px', textTransform: 'uppercase' }}>Contract Topology</h3>
+            <div style={{ textAlign: 'center', marginBottom: '20px', fontSize: '14px', color: '#555', fontWeight: '600' }}>
+                Visualizing interactions between {nodeList.length} unique addresses
+                {nodeList.length <= 2 && <div style={{color: '#FF4136', marginTop: '5px'}}>Simple transaction detected. No internal calls found.</div>}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'center' }}>
+              <svg width={width} height={height} style={{ border: '3px solid #000', background: '#f8f8f8', boxShadow: '6px 6px 0px #000' }}>
+                  <defs>
+                      <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="28" refY="3.5" orient="auto">
+                          <polygon points="0 0, 10 3.5, 0 7" fill="#000" />
+                      </marker>
+                  </defs>
+                  {/* Links */}
+                  {links.map((link, i) => {
+                      const source = getCoords(link.source);
+                      const target = getCoords(link.target);
+                      if (!source || !target) return null;
+                      const midX = (source.x + target.x) / 2;
+                      const midY = (source.y + target.y) / 2;
+                      return (
+                          <g key={i}>
+                              <line 
+                                  x1={source.x} y1={source.y} 
+                                  x2={target.x} y2={target.y} 
+                                  stroke="#000" 
+                                  strokeWidth="2" 
+                                  markerEnd="url(#arrowhead)" 
+                                  opacity="0.4"
+                              />
+                              {link.functionName && (
+                                  <text x={midX} y={midY - 5} textAnchor="middle" fill="#000" fontSize="10" fontWeight="800" style={{ textShadow: '1px 1px 0 #fff' }}>
+                                      {link.functionName}()
+                                  </text>
+                              )}
+                          </g>
+                      );
+                  })}
+                  {/* Nodes */}
+                  {positionedNodes.map((node, i) => (
+                      <g key={i} transform={`translate(${node.x},${node.y})`}>
+                          <circle r="20" fill={node.label === 'Sender' ? '#FFC900' : '#00D2FF'} stroke="#000" strokeWidth="3" />
+                          <text y="35" textAnchor="middle" fontSize="10" fontWeight="700" fill="#000" style={{ fontFamily: "'JetBrains Mono', monospace" }}>{formatAddress(node.id)}</text>
+                          <text y="5" textAnchor="middle" fontSize="10" fontWeight="800" fill="#000">{i+1}</text>
+                      </g>
+                  ))}
+              </svg>
+            </div>
+
+            <div style={{ marginTop: '40px', borderTop: '3px solid #000', paddingTop: '20px' }}>
+                <h3 style={{ marginBottom: '20px', fontWeight: '800', fontSize: '20px', textTransform: 'uppercase' }}>System Analysis Pipeline</h3>
+                <p style={{ marginBottom: '20px', fontWeight: '600', color: '#555' }}>How TxScope processed this transaction:</p>
+                <div style={{ display: 'flex', gap: '20px', overflowX: 'auto', padding: '10px' }}>
+                    {['Fetch Trace', 'Build CallGraph', 'Analyze State', 'Generate Explanation'].map((step, i) => (
+                        <div key={i} className="neo-box" style={{ minWidth: '150px', background: i % 2 === 0 ? '#FFDEE9' : '#B5FFFC', padding: '15px', textAlign: 'center' }}>
+                            <div style={{ fontSize: '24px', marginBottom: '10px' }}>{['📡', '🌳', '📊', '🤖'][i]}</div>
+                            <div style={{ fontWeight: '700' }}>{step}</div>
+                            <div style={{ fontSize: '10px', marginTop: '5px' }}>Step {i+1}</div>
+                        </div>
+                    ))}
+                </div>
+            </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<TxScopeApp />);
+  </script>
+</body>
+</html>

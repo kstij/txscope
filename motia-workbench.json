@@ -1,0 +1,73 @@
+[
+  {
+    "id": "basic-tutorial",
+    "config": {
+      "src/petstore/state-audit-cron.step.ts": {
+        "x": -175,
+        "y": 219,
+        "sourceHandlePosition": "right"
+      },
+      "src/petstore/process-food-order.step.ts": {
+        "x": 144,
+        "y": 17,
+        "sourceHandlePosition": "bottom"
+      },
+      "src/petstore/notification.step.ts": {
+        "x": 331,
+        "y": 261,
+        "sourceHandlePosition": "bottom"
+      },
+      "src/petstore/api.step.ts": {
+        "x": -175,
+        "y": 3,
+        "sourceHandlePosition": "right"
+      }
+    }
+  },
+  {
+    "id": "system",
+    "config": {
+      "src/steps/serve-frontend.step.ts": {
+        "x": 26,
+        "y": 0
+      },
+      "src/steps/health.step.ts": {
+        "x": 0,
+        "y": 204
+      }
+    }
+  },
+  {
+    "id": "tx-analysis",
+    "config": {
+      "src/steps/notification.step.ts": {
+        "x": 1281,
+        "y": 6
+      },
+      "src/steps/get-status.step.ts": {
+        "x": 1798,
+        "y": 61
+      },
+      "src/steps/generate-explanation.step.ts": {
+        "x": 1599,
+        "y": 427
+      },
+      "src/steps/fetch-trace.step.ts": {
+        "x": 373,
+        "y": 230
+      },
+      "src/steps/build-callgraph.step.ts": {
+        "x": 621,
+        "y": -40
+      },
+      "src/steps/analyze-tx.step.ts": {
+        "x": 599,
+        "y": 487
+      },
+      "src/steps/analyze-state.step.ts": {
+        "x": 988,
+        "y": 335
+      }
+    }
+  }
+]
